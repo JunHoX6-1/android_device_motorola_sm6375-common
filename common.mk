@@ -389,6 +389,10 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     vendor/qcom/opensource/vibrator/excluded-input-devices.xml:$(TARGET_COPY_OUT_VENDOR)/etc/excluded-input-devices.xml
 
+# Wi-Fi Display
+PRODUCT_PACKAGES += \
+    libwfd_transaction_shim
+
 # WiFi
 PRODUCT_PACKAGES += \
     android.hardware.wifi-service \

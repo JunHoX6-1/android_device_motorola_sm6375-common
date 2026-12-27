@@ -6,6 +6,8 @@
 
 import os
 import re
+import tempfile
+from pathlib import Path
 from io import StringIO
 
 from extract_utils.fixups_blob import (
@@ -20,6 +22,11 @@ from extract_utils.main import (
     ExtractUtils,
     ExtractUtilsModule,
 )
+from extract_utils.tools import (
+    DEFAULT_PATCHELF_VERSION,
+    patchelf_version_path_map,
+)
+from extract_utils.utils import run_cmd
 
 namespace_imports = [
     'hardware/qcom-caf/sm6375-6.1',
@@ -52,6 +59,51 @@ lib_fixups: lib_fixups_user_type = {
     ): lib_fixup_vendor_suffix,
     'libaudiofoundation': lib_fixup_system_suffix,
 }
+
+
+# SurfaceComposerClient::Transaction imports of libwfdmmsrc_system.so routed to
+# libwfd_transaction_shim (device/xiaomi/sm8150-common/compat/wfd_transaction_shim.cpp)
+wfd_transaction_symbols = [
+    (
+        '_ZN7android21SurfaceComposerClient11TransactionC1Ev',
+        'wfd_txn_ctor',
+    ),
+    (
+        '_ZN7android21SurfaceComposerClient11Transaction17setDisplaySurfaceERKNS_2spINS_7IBinderEEERKNS2_INS_7SurfaceEEE',
+        'wfd_txn_setDisplaySurface',
+    ),
+    (
+        '_ZN7android21SurfaceComposerClient11Transaction20setDisplayLayerStackERKNS_2spINS_7IBinderEEENS_2ui10LayerStackE',
+        'wfd_txn_setDisplayLayerStack',
+    ),
+    (
+        '_ZN7android21SurfaceComposerClient11Transaction20setDisplayProjectionERKNS_2spINS_7IBinderEEENS_2ui8RotationERKNS_4RectESB_',
+        'wfd_txn_setDisplayProjection',
+    ),
+    (
+        '_ZN7android21SurfaceComposerClient11Transaction5applyEbb',
+        'wfd_txn_apply',
+    ),
+]
+
+
+def rename_wfd_transaction_symbols(ctx, file, file_path, *args, **kwargs):
+    if b'_ZN7android21SurfaceComposerClient11TransactionC1Ev\x00' not in Path(file_path).read_bytes():
+        return
+    with tempfile.NamedTemporaryFile('w', delete=False) as name_map:
+        for old_sym, new_sym in wfd_transaction_symbols:
+            name_map.write(f'{old_sym} {new_sym}\n')
+    try:
+        run_cmd(
+            [
+                patchelf_version_path_map[DEFAULT_PATCHELF_VERSION],
+                '--rename-dynamic-symbols',
+                name_map.name,
+                file_path,
+            ]
+        )
+    finally:
+        os.unlink(name_map.name)
 
 
 blob_fixups: blob_fixups_user_type = {
@@ -93,7 +145,17 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(r'\s*<(?:VideoEditorCap|ExportVideoProfile)\b[^>]*/>', ''),
     'system_ext/lib64/libwfdmmsrc_system.so': blob_fixup()
         .add_needed('libaudiobase.so')
-        .add_needed('libgui_shim.so'),
+        .add_needed('libgui_shim.so')
+        .sig_replace(
+            '34 0a 00 94 00 94 80 52 ea 06 00 94',
+            '34 0a 00 94 00 c0 80 52 ea 06 00 94',
+        )
+        .sig_replace(
+            'e0 43 00 91 79 00 00 94 f3 03 1f 2a',
+            'e0 43 00 91 1f 20 03 d5 f3 03 1f 2a',
+        )
+        .call(rename_wfd_transaction_symbols, need_tmp_dir=False)
+        .add_needed('libwfd_transaction_shim.so'),
     'system_ext/lib64/libwfdservice.so': blob_fixup()
         .replace_needed('android.media.audio.common.types-V4-cpp.so', 'android.media.audio.common.types-V6-cpp.so')
         .add_needed('libaudiobase.so'),
